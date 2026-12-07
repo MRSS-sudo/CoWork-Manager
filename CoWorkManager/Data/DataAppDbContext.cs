@@ -1,7 +1,9 @@
 using Microsoft.EntityFrameworkCore;
-namespace CoWorkManager.Models;
+using CoWorkManager.Models;
 
-internal class AppDbContext : DbContext
+namespace CoWorkManager.Data;
+
+public class AppDbContext : DbContext
 {
     public DbSet<ModelsPlaceType> PlaceTypes => Set<ModelsPlaceType>();
     public DbSet<ModelsPlace> Places => Set<ModelsPlace>();
