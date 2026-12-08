@@ -7,6 +7,7 @@ namespace CoWorkManager;
 
 internal class Program
 {
+    // Epic 1
     private static AppDbContext _db = null;
     private static PlaceService _placeService = null;
     private static PlaceTypeService _placeTypeService = null;
@@ -53,7 +54,7 @@ internal class Program
         }
     }
 
-    // -------------------- Places --------------------
+    // -------------------- Places -------------------- (Epic 1)
     private static async Task PlacesMenuAsync()
     {
         while (true)
@@ -215,7 +216,7 @@ internal class Program
             Console.WriteLine("  ✓ Помещение удалено.");
     }
 
-    // -------------------- Place types --------------------
+    // -------------------- Place types -------------------- (Epic 1)
     private static async Task PlaceTypesMenuAsync()
     {
         while (true)
