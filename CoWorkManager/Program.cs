@@ -13,11 +13,13 @@ internal class Program
     private static PlaceTypeService _placeTypeService = null!;
     private static UserService      _userService = null!;
     private static BookingService   _bookingService = null!;
+    private static ReportService    _reportService = null!;
 
     private static bool _bookingFlowActive;
     private static bool _cancelFlowActive;
     private static bool _availabilityFlowActive;
     private static bool _bookingListFlowActive;
+    private static bool _reportFlowActive;
 
     static async Task Main()
     {
@@ -36,6 +38,7 @@ internal class Program
         _placeTypeService = new PlaceTypeService(_db);
         _userService      = new UserService(_db);
         _bookingService   = new BookingService(_db);
+        _reportService    = new ReportService(_db);
 
         while (true)
         {
@@ -118,7 +121,24 @@ internal class Program
                         }
                         break;
                     case "6": await ClientsMenuAsync(); break;
-                    case "7": await ShowStubAsync("Отчёты"); break;
+                    case "7":
+                        try
+                        {
+                            await ReportsFlowAsync();
+                        }
+                        catch (CancelledException)
+                        {
+                            ConsoleDesign.WarningMsg("Действие отменено.");
+                            ConsoleDesign.Pause();
+                        }
+                        catch (OperationCanceledException) { return; }
+                        catch (Exception ex)
+                        {
+                            _db.ChangeTracker.Clear();
+                            ConsoleDesign.ErrorMsg(ex.Message);
+                            ConsoleDesign.Pause();
+                        }
+                        break;
                     case "0": return;
                     default: ConsoleDesign.ErrorMsg("Нет такого пункта меню."); ConsoleDesign.Pause(); break;
                 }
@@ -937,6 +957,7 @@ internal class Program
                 try { Console.Clear(); } catch { }
                 ConsoleDesign.PrintLogo();
                 ConsoleDesign.InfoMsg("Список бронирований");
+                Console.WriteLine();
                 ConsoleDesign.PrintMenuItems(
                     ("1", "Все бронирования"),
                     ("2", "Брони конкретного клиента"),
@@ -1097,5 +1118,273 @@ internal class Program
         if (b.EndAt <= now)
             return ("Завершена", ConsoleDesign.Muted);
         return ("Активна", ConsoleDesign.Success);
+    }
+
+    // ================= Отчёт =================
+
+    private static async Task ReportsFlowAsync()
+    {
+        if (_reportFlowActive)
+        {
+            ConsoleDesign.ErrorMsg("Раздел «Отчёты» уже открыт. Возврат в меню.");
+            return;
+        }
+        _reportFlowActive = true;
+        try
+        {
+            while (true)
+            {
+                try { Console.Clear(); } catch { }
+                ConsoleDesign.PrintLogo();
+                ConsoleDesign.InfoMsg("Отчёты");
+                Console.WriteLine();
+                ConsoleDesign.PrintMenuItems(
+                    ("1", "Сводка за период"),
+                    ("2", "Популярность помещений"),
+                    ("3", "Загрузка помещений"),
+                    ("4", "Топ клиентов"),
+                    ("0", "Назад")
+                );
+
+                var choice = ConsoleDesign.ReadMenuChoice();
+                try
+                {
+                    switch (choice)
+                    {
+                        case "1": await ShowSummaryReportAsync(); break;
+                        case "2": await ShowPopularityReportAsync(); break;
+                        case "3": await ShowLoadReportAsync(); break;
+                        case "4": await ShowTopClientsReportAsync(); break;
+                        case "0": return;
+                        default: ConsoleDesign.ErrorMsg("Нет такого пункта меню."); ConsoleDesign.Pause(); break;
+                    }
+                }
+                catch (CancelledException)
+                {
+                    ConsoleDesign.WarningMsg("Действие отменено.");
+                    ConsoleDesign.Pause();
+                }
+                catch (OperationCanceledException) { throw; }
+                catch (Exception ex)
+                {
+                    _db.ChangeTracker.Clear();
+                    ConsoleDesign.ErrorMsg(ex.Message);
+                    ConsoleDesign.Pause();
+                }
+            }
+        }
+        finally
+        {
+            _reportFlowActive = false;
+        }
+    }
+
+    // ---------- Ввод периода (общий для всех отчётов) ----------
+    private static (DateTime from, DateTime to) PromptPeriod()
+    {
+        var defFrom = DateTime.Today.AddDays(-30);
+        var defTo = DateTime.Today;
+
+        var from = PromptDate("Дата начала периода", defFrom);
+        var to = PromptDate("Дата окончания периода", defTo);
+
+        if (to < from)
+            throw new InvalidOperationException(
+                "Дата окончания не может быть раньше даты начала.");
+
+        return (from, to);
+    }
+
+    private static void PrintPeriodHeader(DateTime from, DateTime to, string title)
+    {
+        try { Console.Clear(); } catch { }
+        ConsoleDesign.PrintLogo();
+        Console.WriteLine("  " + ConsoleDesign.B(title));
+        Console.WriteLine("  " + ConsoleDesign.Muted +
+            $"Период: {from:dd.MM.yyyy}–{to:dd.MM.yyyy} ({(to.Date - from.Date).Days + 1} дн.)" +
+            ConsoleDesign.Reset);
+    }
+
+    // ---------- Отчёт 1: Сводка ----------
+    private static async Task ShowSummaryReportAsync()
+    {
+        var (from, to) = PromptPeriod();
+        var s = await _reportService.GetSummaryAsync(from, to);
+
+        PrintPeriodHeader(from, to, "Сводка за период");
+
+        if (s.TotalBookings == 0)
+        {
+            Console.WriteLine();
+            ConsoleDesign.WarningMsg("За выбранный период броней не найдено.");
+            ConsoleDesign.Pause();
+            return;
+        }
+
+        Console.WriteLine();
+        Console.WriteLine($"    {ConsoleDesign.B("Всего броней:")}         {s.TotalBookings}");
+        Console.WriteLine($"    {ConsoleDesign.B("Активных:")}             {s.ActiveBookings}");
+        Console.WriteLine($"    {ConsoleDesign.B("Отменено:")}             " +
+            ConsoleDesign.Color($"{s.CancelledBookings} ({s.CancelRate * 100:F1}%)", ConsoleDesign.Danger));
+        Console.WriteLine();
+        Console.WriteLine($"    {ConsoleDesign.B("Уникальных клиентов:")}  {s.UniqueClients}");
+        Console.WriteLine($"    {ConsoleDesign.B("Уникальных помещений:")} {s.UniquePlaces} из {s.ActivePlaces} активных");
+        Console.WriteLine();
+        Console.WriteLine($"    {ConsoleDesign.B("Забронировано часов:")}  {s.TotalHours:F1} ч");
+        Console.WriteLine($"    {ConsoleDesign.B("Доступный фонд:")}       {s.AvailableHours:F0} ч " +
+            ConsoleDesign.Muted + $"({(to.Date - from.Date).Days + 1} дн. × 14 ч × {s.ActivePlaces} мест)" +
+            ConsoleDesign.Reset);
+        Console.WriteLine($"    {ConsoleDesign.B("Общая загрузка:")}       " +
+            $"{s.LoadRatio * 100:F1}%");
+        Console.WriteLine();
+
+        // полоса + легенда
+        Console.WriteLine("    " + ConsoleDesign.ProgressBar(s.LoadRatio));
+        Console.WriteLine();
+        PrintLoadLegend();
+
+        ConsoleDesign.Pause();
+    }
+
+    // ---------- Отчёт 2: Популярность помещений ----------
+    private static async Task ShowPopularityReportAsync()
+    {
+        var (from, to) = PromptPeriod();
+        var rows = await _reportService.GetPlacePopularityAsync(from, to);
+
+        PrintPeriodHeader(from, to, "Популярность помещений");
+
+        if (rows.Count == 0)
+        {
+            Console.WriteLine();
+            ConsoleDesign.WarningMsg("За выбранный период активных броней не было.");
+            ConsoleDesign.Pause();
+            return;
+        }
+
+        var maxCount = rows.Max(r => r.BookingsCount);
+        var headers = new[] { "ID", "Название", "Тип", "Броней", "Часов", "Относительно" };
+        var aligns = new[] { '^', '<', '<', '^', '>', '<' };
+
+        var table = rows.Select(r => new[]
+        {
+        r.PlaceId.ToString(),
+        r.PlaceName,
+        r.PlaceType,
+        r.BookingsCount.ToString(),
+        r.TotalHours.ToString("F1"),
+        RelativeBar(maxCount > 0 ? (double)r.BookingsCount / maxCount : 0)
+    }).ToArray();
+
+        ConsoleDesign.PrintTable(headers, table, aligns);
+
+        Console.WriteLine();
+        ConsoleDesign.InfoMsg(
+            $"Всего активных броней за период: {rows.Sum(r => r.BookingsCount)}; " +
+            $"часов: {rows.Sum(r => r.TotalHours):F1}.");
+
+        ConsoleDesign.Pause();
+    }
+
+    // ---------- Отчёт 3: Загрузка помещений ----------
+    private static async Task ShowLoadReportAsync()
+    {
+        var (from, to) = PromptPeriod();
+        var rows = await _reportService.GetPlaceLoadAsync(from, to);
+
+        PrintPeriodHeader(from, to, "Загрузка помещений");
+
+        if (rows.Count == 0)
+        {
+            Console.WriteLine();
+            ConsoleDesign.WarningMsg("Активных помещений нет.");
+            ConsoleDesign.Pause();
+            return;
+        }
+
+        var headers = new[] { "ID", "Название", "Тип", "Часов", "Доступно", "Загрузка", "Процент" };
+        var aligns = new[] { '^', '<', '<', '>', '>', '<', '>' };
+
+        var table = rows.Select(r => new[]
+        {
+        r.PlaceId.ToString(),
+        r.PlaceName,
+        r.PlaceType,
+        r.TotalHours.ToString("F1"),
+        r.AvailableHours.ToString("F0"),
+        ConsoleDesign.ProgressBar(r.Ratio),
+        $"{r.Ratio * 100:F1}%"
+    }).ToArray();
+
+        ConsoleDesign.PrintTable(headers, table, aligns);
+
+        // ИТОГО жирным
+        var totalHours = rows.Sum(r => r.TotalHours);
+        var totalAvail = rows.Sum(r => r.AvailableHours);
+        var totalRatio = totalAvail > 0 ? totalHours / totalAvail : 0;
+
+        Console.WriteLine();
+        Console.WriteLine("    " +
+            ConsoleDesign.B($"ИТОГО: {totalHours:F1} ч из {totalAvail:F0} доступных " +
+            $"({totalRatio * 100:F1}%)"));
+
+        Console.WriteLine();
+        PrintLoadLegend();
+
+        ConsoleDesign.Pause();
+    }
+
+    // ---------- Отчёт 4: Топ клиентов ----------
+    private static async Task ShowTopClientsReportAsync()
+    {
+        var (from, to) = PromptPeriod();
+        var rows = await _reportService.GetTopClientsAsync(from, to, top: 10);
+
+        PrintPeriodHeader(from, to, "Топ клиентов");
+
+        if (rows.Count == 0)
+        {
+            Console.WriteLine();
+            ConsoleDesign.WarningMsg("За выбранный период активных броней не было.");
+            ConsoleDesign.Pause();
+            return;
+        }
+
+        var headers = new[] { "#", "Клиент", "Телефон", "Броней", "Часов" };
+        var aligns = new[] { '^', '<', '<', '^', '>' };
+
+        var table = rows
+            .Select((r, i) => new[]
+            {
+            (i + 1).ToString(),
+            r.FullName,
+            r.Phone,
+            r.BookingsCount.ToString(),
+            r.TotalHours.ToString("F1")
+            })
+            .ToArray();
+
+        ConsoleDesign.PrintTable(headers, table, aligns);
+
+        ConsoleDesign.Pause();
+    }
+
+    // ---------- Вспомогательные ----------
+    private static string RelativeBar(double ratio, string? color = null)
+    {
+        ratio = Math.Clamp(ratio, 0, 1);
+        int filled = (int)Math.Round(ratio * 24);
+        int empty = 24 - filled;
+        color ??= ConsoleDesign.Info;
+        return ConsoleDesign.Color(new string('█', filled), color)
+             + ConsoleDesign.Muted + new string('░', empty) + ConsoleDesign.Reset;
+    }
+
+    private static void PrintLoadLegend()
+    {
+        Console.Write("  " + ConsoleDesign.Muted + "Легенда: " + ConsoleDesign.Reset);
+        Console.Write(ConsoleDesign.Color("■", ConsoleDesign.Danger) + " <30%  ");
+        Console.Write(ConsoleDesign.Color("■", ConsoleDesign.Warning) + " 30–60%  ");
+        Console.WriteLine(ConsoleDesign.Color("■", ConsoleDesign.Success) + " >60%");
     }
 }
