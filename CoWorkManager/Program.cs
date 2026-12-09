@@ -15,6 +15,7 @@ internal class Program
     private static BookingService   _bookingService = null!;
 
     private static bool _bookingFlowActive;
+    private static bool _cancelFlowActive;
 
     static async Task Main()
     {
@@ -39,34 +40,47 @@ internal class Program
             DrawMain();
             var choice = ConsoleDesign.ReadMenuChoice();
 
-            if (choice == "3")
-            {
-                try
-                {
-                    await CreateBookingFlowAsync();
-                }
-                catch (CancelledException)
-                {
-                    ConsoleDesign.WarningMsg("Действие отменено.");
-                    ConsoleDesign.Pause();
-                }
-                catch (OperationCanceledException) { return; }
-                catch (Exception ex)
-                {
-                    ConsoleDesign.ErrorMsg(ex.Message);
-                    ConsoleDesign.Pause();
-                }
-                continue;
-            }
-
             try
             {
                 switch (choice)
                 {
                     case "1": await PlacesMenuAsync(); break;
                     case "2": await ShowStubAsync("Проверка доступности"); break;
+                    case "3":
+                        try
+                        {
+                            await CreateBookingFlowAsync();
+                        }
+                        catch (CancelledException)
+                        {
+                            ConsoleDesign.WarningMsg("Действие отменено.");
+                            ConsoleDesign.Pause();
+                        }
+                        catch (OperationCanceledException) { return; }
+                        catch (Exception ex)
+                        {
+                            ConsoleDesign.ErrorMsg(ex.Message);
+                            ConsoleDesign.Pause();
+                        }
+                        continue;
                     case "4": await ShowStubAsync("Список бронирований"); break;
-                    case "5": await ShowStubAsync("Отмена бронирования"); break;
+                    case "5":
+                        try
+                        {
+                            await CancelBookingFlowAsync();
+                        }
+                        catch (CancelledException)
+                        {
+                            ConsoleDesign.WarningMsg("Действие отменено.");
+                            ConsoleDesign.Pause();
+                        }
+                        catch (OperationCanceledException) { return; }
+                        catch (Exception ex)
+                        {
+                            ConsoleDesign.ErrorMsg(ex.Message);
+                            ConsoleDesign.Pause();
+                        }
+                        break;
                     case "6": await ClientsMenuAsync(); break;
                     case "7": await ShowStubAsync("Отчёты"); break;
                     case "0": return;
@@ -633,5 +647,133 @@ internal class Program
             }
         }
         return false;
+    }
+
+    // ================= Отмена бронирования =================
+
+    private static async Task CancelBookingFlowAsync()
+    {
+        if (_cancelFlowActive)
+        {
+            ConsoleDesign.ErrorMsg("Форма отмены уже открыта. Возврат в меню.");
+            return;
+        }
+        _cancelFlowActive = true;
+        try
+        {
+            try { Console.Clear(); } catch { }
+            ConsoleDesign.PrintLogo();
+            ConsoleDesign.InfoMsg("Отмена бронирования");
+            Console.WriteLine();
+
+            // 1. Кто обратился — выбираем клиента
+            var users = await _userService.GetAllAsync();
+            if (users.Count == 0)
+            {
+                ConsoleDesign.ErrorMsg("Нет зарегистрированных клиентов.");
+                ConsoleDesign.Pause();
+                return;
+            }
+            DrawClientsTable(users);
+            Console.WriteLine();
+
+            var userId = ConsoleDesign.PromptInt("ID клиента", 1, int.MaxValue);
+            var user = users.FirstOrDefault(u => u.Id == userId)
+                ?? throw new InvalidOperationException(
+                    $"Клиент с Id={userId} не найден. Выберите ID из таблицы выше.");
+
+            // 2. Предстоящие активные брони этого клиента
+            var bookings = await _bookingService.GetUpcomingForUserAsync(userId);
+            if (bookings.Count == 0)
+            {
+                ConsoleDesign.WarningMsg(
+                    $"У клиента «{user.FullName}» нет предстоящих активных броней.");
+                ConsoleDesign.Pause();
+                return;
+            }
+
+            DrawUpcomingBookingsTable(bookings, user.FullName);
+            Console.WriteLine();
+
+            // 3. ID брони
+            var bookingId = ConsoleDesign.PromptInt("ID брони для отмены", 1, int.MaxValue);
+
+            // 4. Проверка принадлежности: бронь может существовать, но быть чужой
+            var target = await _bookingService.GetByIdAsync(bookingId);
+            if (target is null)
+            {
+                ConsoleDesign.ErrorMsg($"Бронирование №{bookingId} не найдено.");
+                ConsoleDesign.Pause();
+                return;
+            }
+            if (target.UserId != userId)
+            {
+                ConsoleDesign.ErrorMsg(
+                    $"Бронирование №{bookingId} принадлежит другому клиенту " +
+                    $"«{target.User.FullName}». Отмена запрещена.");
+                ConsoleDesign.Pause();
+                return;
+            }
+            if (target.Status == BookingService.StatusCancelled)
+            {
+                ConsoleDesign.ErrorMsg($"Бронирование №{bookingId} уже отменено.");
+                ConsoleDesign.Pause();
+                return;
+            }
+            if (target.EndAt <= DateTime.Now)
+            {
+                ConsoleDesign.ErrorMsg($"Бронирование №{bookingId} уже завершено — отменить нельзя.");
+                ConsoleDesign.Pause();
+                return;
+            }
+
+            // 5. Сводка + подтверждение
+            Console.WriteLine();
+            Console.WriteLine("  " + ConsoleDesign.B("Отменяемая бронь"));
+            Console.WriteLine("  " + new string('─', 48));
+            Console.WriteLine($"    {ConsoleDesign.B("№:")}       {target.Id}");
+            Console.WriteLine($"    {ConsoleDesign.B("Место:")}   {target.Place.Name} ({target.Place.Type.Name})");
+            Console.WriteLine($"    {ConsoleDesign.B("Дата:")}    {target.StartAt:dd.MM.yyyy}");
+            Console.WriteLine($"    {ConsoleDesign.B("Время:")}   {target.StartAt:HH:mm}–{target.EndAt:HH:mm}");
+            Console.WriteLine($"    {ConsoleDesign.B("Клиент:")}  {target.User.FullName}");
+            Console.WriteLine();
+
+            if (!ConsoleDesign.Confirm("Отменить бронирование?"))
+            {
+                ConsoleDesign.WarningMsg("Действие отменено.");
+                ConsoleDesign.Pause();
+                return;
+            }
+
+            // 6. Отмена (в сервисе — повторная защита от гонок)
+            var cancelled = await _bookingService.CancelAsync(bookingId, userId);
+            ConsoleDesign.SuccessMsg(
+                $"Бронирование №{cancelled.Id} отменено. Освободилось: " +
+                $"{cancelled.Place.Name} ({cancelled.Place.Type.Name}) " +
+                $"на {cancelled.StartAt:dd.MM.yyyy} {cancelled.StartAt:HH:mm}–{cancelled.EndAt:HH:mm}.");
+            ConsoleDesign.Pause();
+        }
+        finally
+        {
+            _cancelFlowActive = false;
+        }
+    }
+
+    private static void DrawUpcomingBookingsTable(
+        IReadOnlyList<ModelsBooking> bookings, string userName)
+    {
+        var headers = new[] { "№", "Дата", "Время", "Место", "Статус" };
+        var aligns = new[] { '^', '^', '^', '<', '<' };
+        var rows = bookings.Select(b => new[]
+        {
+        b.Id.ToString(),
+        b.StartAt.ToString("dd.MM.yyyy"),
+        $"{b.StartAt:HH:mm}–{b.EndAt:HH:mm}",
+        b.Place.Name,
+        ConsoleDesign.Color("Активна", ConsoleDesign.Success)
+    }).ToArray();
+
+        ConsoleDesign.PrintTable(headers, rows, aligns,
+            $"Предстоящие брони клиента «{userName}»");
     }
 }

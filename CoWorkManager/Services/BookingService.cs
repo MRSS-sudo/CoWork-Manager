@@ -96,4 +96,53 @@ public class BookingService
         await _db.SaveChangesAsync();
         return booking;
     }
+
+    public async Task<ModelsBooking?> GetByIdAsync(int bookingId)
+    {
+        return await _db.Bookings.AsNoTracking()
+            .Include(b => b.Place).ThenInclude(p => p.Type)
+            .Include(b => b.User)
+            .FirstOrDefaultAsync(b => b.Id == bookingId);
+    }
+
+    public async Task<List<ModelsBooking>> GetUpcomingForUserAsync(int userId)
+    {
+        var now = DateTime.Now;
+        return await _db.Bookings.AsNoTracking()
+            .Include(b => b.Place).ThenInclude(p => p.Type)
+            .Include(b => b.User)
+            .Where(b => b.UserId == userId
+                     && b.Status == StatusActive
+                     && b.StartAt > now)
+            .OrderBy(b => b.StartAt)
+            .ToListAsync();
+    }
+
+    public async Task<ModelsBooking> CancelAsync(int bookingId, int expectedUserId)
+    {
+        var booking = await _db.Bookings
+            .Include(b => b.Place).ThenInclude(p => p.Type)
+            .Include(b => b.User)
+            .FirstOrDefaultAsync(b => b.Id == bookingId)
+            ?? throw new InvalidOperationException($"Бронирование #{bookingId} не найдено.");
+
+        if (booking.UserId != expectedUserId)
+            throw new InvalidOperationException($"Бронирование №{bookingId} принадлежит другому клиенту. Отмена запрещена.");
+
+        if (booking.Status == StatusCancelled)
+            throw new InvalidOperationException($"Бронирование №{bookingId} уже отменено.");
+
+        if (booking.EndAt <= DateTime.Now)
+            throw new InvalidOperationException(
+                $"Бронирование №{bookingId} уже завершено — отменить нельзя.");
+
+        if (booking.Status != StatusActive)
+            throw new InvalidOperationException(
+                $"Бронирование №{bookingId} имеет статус «{booking.Status}» и не может быть отменено.");
+
+        booking.Status = StatusCancelled;
+        booking.CancelledAt = DateTime.UtcNow;
+        await _db.SaveChangesAsync();
+        return booking;
+    }
 }
