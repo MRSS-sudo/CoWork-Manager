@@ -20,8 +20,7 @@ public static class DbInitializer
         {
             db.PlaceTypes.AddRange(
                 new ModelsPlaceType { Name = "Переговорная" },
-                new ModelsPlaceType { Name = "Рабочий стол" },
-                new ModelsPlaceType { Name = "Open space" }
+                new ModelsPlaceType { Name = "Рабочее место" }
             );
             await db.SaveChangesAsync();
         }
@@ -42,15 +41,15 @@ public static class DbInitializer
         // Seed: помещения (по ТЗ — минимум 4)
         if (!await db.Places.AnyAsync())
         {
-            var types = await db.PlaceTypes.OrderBy(t => t.Id).ToListAsync();
+            var t = await db.PlaceTypes.OrderBy(t => t.Id).ToListAsync();
             db.Places.AddRange(
-                new ModelsPlace { Name = "Переговорная «Альфа»", TypeId = types[0].Id, 
+                new ModelsPlace { Name = "Переговорная «Альфа»", TypeId = t[0].Id, 
                     Capacity = 8, IsActive = true },
-                new ModelsPlace { Name = "Переговорная «Бета»", TypeId = types[0].Id, 
+                new ModelsPlace { Name = "Переговорная «Бета»", TypeId = t[0].Id, 
                     Capacity = 12, IsActive = true },
-                new ModelsPlace { Name = "Стол №1 (тихий)", TypeId = types[1].Id,
+                new ModelsPlace { Name = "Стол №1 (тихий)", TypeId = t[1].Id,
                     Capacity = 1, IsActive = true },
-                new ModelsPlace { Name = "Стол №2 (у окна)", TypeId = types[1].Id, 
+                new ModelsPlace { Name = "Стол №2 (у окна)", TypeId = t[1].Id, 
                     Capacity = 1, IsActive = true }
             );
             await db.SaveChangesAsync();

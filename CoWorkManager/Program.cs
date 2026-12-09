@@ -1,5 +1,5 @@
 ﻿using CoWorkManager.Data;
-using CoWorkManager.Helpers;
+using CoWorkManager.Design;
 using CoWorkManager.Models;
 using CoWorkManager.Services;
 
@@ -7,23 +7,20 @@ namespace CoWorkManager;
 
 internal class Program
 {
-    // Epic 1
-    private static AppDbContext _db = null;
-    private static PlaceService _placeService = null;
-    private static PlaceTypeService _placeTypeService = null;
+    private static AppDbContext _db = null!;
+    private static PlaceService _placeService = null!;
+    private static PlaceTypeService _placeTypeService = null!;
 
     static async Task Main()
     {
-        Console.OutputEncoding = System.Text.Encoding.UTF8;
+        ConsoleDesign.Initialize();
+        try { Console.Title = "COWORK MANAGER — бронирование"; } catch { }
 
         _db = new AppDbContext();
-        try
-        {
-            await DbInitializer.InitializeAsync(_db);
-        }
+        try { await DbInitializer.InitializeAsync(_db); }
         catch (Exception ex)
         {
-            Console.WriteLine($"Не удалось инициализировать БД: {ex.Message}");
+            ConsoleDesign.ErrorMsg($"Не удалось инициализировать БД: {ex.Message}");
             return;
         }
 
@@ -32,249 +29,297 @@ internal class Program
 
         while (true)
         {
-            ConsoleHelper.PrintHeader("CoWork Manager — Управление помещениями");
-            Console.WriteLine("1. Помещения");
-            Console.WriteLine("2. Типы помещений");
-            Console.WriteLine("0. Выход");
-            var choice = ConsoleHelper.ReadInt("Выбор: ", 0, 2);
-
+            DrawMain();
+            var choice = ConsoleDesign.ReadMenuChoice();
             try
             {
                 switch (choice)
                 {
-                    case 1: await PlacesMenuAsync(); break;
-                    case 2: await PlaceTypesMenuAsync(); break;
-                    case 0: return;
+                    case "1": await PlacesMenuAsync(); break;
+                    case "2": await PlaceTypesMenuAsync(); break;
+                    case "0": return;
+                    default: ConsoleDesign.ErrorMsg("Нет такого пункта меню."); ConsoleDesign.Pause(); break;
                 }
             }
-            catch (Exception ex)
-            {
-                Console.WriteLine($"  ! Ошибка: {ex.Message}");
-            }
+            catch (OperationCanceledException) { return; }
         }
     }
 
-    // -------------------- Places -------------------- (Epic 1)
+    private static void ClearAndHeader()
+    {
+        try { Console.Clear(); } catch { }
+        ConsoleDesign.PrintLogo();
+        Console.WriteLine($"  Сегодня {DateTime.Now:dd.MM.yyyy}, работаем 8:00–22:00");
+        Console.WriteLine();
+    }
+
+    private static void DrawMain()
+    {
+        ClearAndHeader();
+        ConsoleDesign.PrintMenuItems(
+            ("1", "Помещения и рабочие места"),
+            ("2", "Типы помещений"),
+            ("0", "Выход")
+        );
+    }
+
+    // -------------------- Помещения --------------------
     private static async Task PlacesMenuAsync()
     {
         while (true)
         {
-            ConsoleHelper.PrintHeader("Помещения");
-            Console.WriteLine("1. Показать все");
-            Console.WriteLine("2. Добавить");
-            Console.WriteLine("3. Переименовать");
-            Console.WriteLine("4. Изменить вместимость");
-            Console.WriteLine("5. Изменить тип");
-            Console.WriteLine("6. Удалить");
-            Console.WriteLine("0. Назад");
-            var choice = ConsoleHelper.ReadInt("Выбор: ", 0, 6);
+            try { Console.Clear(); } catch { }
+            ConsoleDesign.PrintLogo();
+            ConsoleDesign.PrintMenuItems(
+                ("1", "Показать все помещения"),
+                ("2", "Добавить помещение"),
+                ("3", "Переименовать помещение"),
+                ("4", "Изменить вместимость"),
+                ("5", "Изменить тип помещения"),
+                ("6", "Удалить помещение"),
+                ("0", "Назад")
+            );
+
+            var choice = ConsoleDesign.ReadMenuChoice();
 
             try
             {
                 switch (choice)
                 {
-                    case 1: await PrintPlacesAsync(); break;
-                    case 2: await AddPlaceAsync(); break;
-                    case 3: await RenamePlaceAsync(); break;
-                    case 4: await ChangeCapacityAsync(); break;
-                    case 5: await ChangePlaceTypeAsync(); break;
-                    case 6: await DeletePlaceAsync(); break;
-                    case 0: return;
+                    case "1": await ShowAllPlacesAsync(); ConsoleDesign.Pause(); break;
+                    case "2": await AddPlaceAsync(); ConsoleDesign.Pause(); break;
+                    case "3": await RenamePlaceAsync(); ConsoleDesign.Pause(); break;
+                    case "4": await ChangeCapacityAsync(); ConsoleDesign.Pause(); break;
+                    case "5": await ChangePlaceTypeAsync(); ConsoleDesign.Pause(); break;
+                    case "6": await DeletePlaceAsync(); ConsoleDesign.Pause(); break;
+                    case "0": return;
+                    default: ConsoleDesign.ErrorMsg("Нет такого пункта меню."); ConsoleDesign.Pause(); break;
                 }
             }
+            catch (CancelledException)
+            {
+                ConsoleDesign.WarningMsg("Действие отменено.");
+                ConsoleDesign.Pause();
+            }
+            catch (OperationCanceledException) { return; }
             catch (Exception ex)
             {
-                Console.WriteLine($"  ! {ex.Message}");
+                ConsoleDesign.ErrorMsg(ex.Message);
+                ConsoleDesign.Pause();
             }
         }
     }
 
-    private static async Task PrintPlacesAsync()
+    private static async Task<List<ModelsPlace>> FetchPlacesAsync()
+        => await _placeService.GetAllAsync();
+
+    private static async Task ShowAllPlacesAsync()
     {
-        var places = await _placeService.GetAllAsync();
-        PrintPlacesTable(places);
+        var places = await FetchPlacesAsync();
+        DrawPlacesTable(places);
     }
 
-    private static void PrintPlacesTable(IReadOnlyList<ModelsPlace> places)
+    private static void DrawPlacesTable(IReadOnlyList<ModelsPlace> places)
     {
-        if (places.Count == 0)
+        var headers = new[] { "ID", "Название", "Тип", "Мест", "Статус" };
+        var aligns = new[] { '^', '<', '<', '^', '<' };
+        var rows = places.Select(p =>
         {
-            Console.WriteLine("  Помещений пока нет.");
-            return;
-        }
+            var status = p.IsActive
+                ? ConsoleDesign.Color("Активно", ConsoleDesign.Success)
+                : ConsoleDesign.Color("Неактивно", ConsoleDesign.Muted);
+            return new[] { p.Id.ToString(), p.Name, p.Type.Name, p.Capacity.ToString(), status };
+        }).ToArray();
 
-        Console.WriteLine();
-        Console.WriteLine($"  {"ID",-4} {"Название",-32} {"Тип",-18} {"Вмест.",6}  {"Статус",-10}");
-        Console.WriteLine("  " + new string('-', 78));
-        foreach (var p in places)
-        {
-            var name = p.Name.Length > 32 ? p.Name[..29] + "..." : p.Name;
-            var type = p.Type.Name.Length > 18 ? p.Type.Name[..15] + "..." : p.Type.Name;
-            var status = p.IsActive ? "активно" : "неактивно";
-            Console.WriteLine($"  {p.Id,-4} {name,-32} {type,-18} {p.Capacity,6}  {status,-10}");
-        }
-        Console.WriteLine();
-    }
-
-    private static async Task AddPlaceAsync()
-    {
-        ConsoleHelper.PrintHeader("Добавление помещения");
-
-        var types = await _placeTypeService.GetAllAsync();
-        if (types.Count == 0)
-        {
-            Console.WriteLine("  Сначала создайте хотя бы один тип помещения.");
-            return;
-        }
-
-        Console.WriteLine("  Доступные типы:");
-        foreach (var t in types)
-            Console.WriteLine($"    {t.Id}. {t.Name}");
-
-        var name = ConsoleHelper.ReadNonEmptyString("Название: ", 200);
-        var typeId = ConsoleHelper.ReadInt("ID типа: ", int.MinValue, int.MaxValue);
-        var capacity = ConsoleHelper.ReadInt("Макс. вместимость: ", 1, 1000);
-
-        var created = await _placeService.AddAsync(name, typeId, capacity);
-        Console.WriteLine($"  ✓ Добавлено помещение Id={created.Id}: «{created.Name}» ({created.Type.Name}, {created.Capacity} мест).");
+        ConsoleDesign.PrintTable(headers, rows, aligns, "Помещения и рабочие места");
     }
 
     private static async Task<ModelsPlace?> PickPlaceAsync()
     {
-        var places = await _placeService.GetAllAsync();
-        PrintPlacesTable(places);
-        if (places.Count == 0) return null;
+        var places = await FetchPlacesAsync();
+        if (places.Count == 0)
+        {
+            ConsoleDesign.WarningMsg("помещений пока нет.");
+            return null;
+        }
 
-        var id = ConsoleHelper.ReadInt("ID помещения (0 — отмена): ", 0, int.MaxValue);
-        if (id == 0) return null;
+        DrawPlacesTable(places);
+        Console.WriteLine();
 
-        var place = places.FirstOrDefault(p => p.Id == id);
-        if (place is null) Console.WriteLine($"  ! Помещение с Id={id} не найдено.");
+        var id = ConsoleDesign.PromptInt("ID помещения", 0, int.MaxValue);
+        if (id == 0) throw new CancelledException();
+
+        var place = places.FirstOrDefault(p => p.Id == id)
+            ?? throw new InvalidOperationException($"Помещение с Id={id} не найдено.");
         return place;
+    }
+
+    private static async Task AddPlaceAsync()
+    {
+        ConsoleDesign.InfoMsg("Добавление нового помещения");
+        Console.WriteLine();
+
+        var types = await _placeTypeService.GetAllAsync();
+        if (types.Count == 0)
+        {
+            Console.WriteLine("Сначала создайте хотя бы один тип помещения.");
+            return;
+        }
+
+        DrawTypesTable(types);
+        Console.WriteLine();
+
+        var name = ConsoleDesign.Prompt("Название помещения");
+        var typeId = ConsoleDesign.PromptInt("ID типа", 1, int.MaxValue);
+        var capacity = ConsoleDesign.PromptInt("Макс. вместимость", 1, 1000);
+
+        var created = await _placeService.AddAsync(name, typeId, capacity);
+        ConsoleDesign.SuccessMsg($"Помещение Id={created.Id} «{created.Name}» добавлено ({created.Type.Name}, {created.Capacity} мест).");
     }
 
     private static async Task RenamePlaceAsync()
     {
-        ConsoleHelper.PrintHeader("Переименование помещения");
+        ConsoleDesign.InfoMsg("Переименование помещения");
         var place = await PickPlaceAsync();
         if (place is null) return;
 
-        Console.WriteLine($"  Текущее название: «{place.Name}»");
-        var newName = ConsoleHelper.ReadNonEmptyString("Новое название: ", 200);
-
+        ConsoleDesign.InfoMsg($"Текущее название: «{place.Name}»");
+        var newName = ConsoleDesign.Prompt("Новое название");
         await _placeService.RenameAsync(place.Id, newName);
-        Console.WriteLine($"  ✓ Помещение Id={place.Id} переименовано в «{newName.Trim()}».");
+        ConsoleDesign.SuccessMsg($"Помещение Id={place.Id} переименовано в «{newName}».");
     }
 
     private static async Task ChangeCapacityAsync()
     {
-        ConsoleHelper.PrintHeader("Изменение вместимости");
+        ConsoleDesign.InfoMsg("Изменение вместимости");
         var place = await PickPlaceAsync();
         if (place is null) return;
 
-        Console.WriteLine($"  Текущая вместимость: {place.Capacity}");
-        var capacity = ConsoleHelper.ReadInt("Новая вместимость: ", 1, 1000);
-
+        ConsoleDesign.InfoMsg($"Текущая вместимость: {place.Capacity}");
+        var capacity = ConsoleDesign.PromptInt("Новая вместимость", 1, 1000);
         await _placeService.ChangeCapacityAsync(place.Id, capacity);
-        Console.WriteLine($"  ✓ Вместимость помещения «{place.Name}» = {capacity}.");
+        ConsoleDesign.SuccessMsg($"Вместимость «{place.Name}» = {capacity}.");
     }
 
     private static async Task ChangePlaceTypeAsync()
     {
-        ConsoleHelper.PrintHeader("Изменение типа помещения");
+        ConsoleDesign.InfoMsg("Изменение типа помещения");
         var place = await PickPlaceAsync();
         if (place is null) return;
 
         var types = await _placeTypeService.GetAllAsync();
-        Console.WriteLine($"  Текущий тип: «{place.Type.Name}»");
-        Console.WriteLine("  Доступные типы:");
-        foreach (var t in types)
-            Console.WriteLine($"    {t.Id}. {t.Name}");
+        DrawTypesTable(types);
+        Console.WriteLine();
+        ConsoleDesign.InfoMsg($"Текущий тип: «{place.Type.Name}»");
 
-        var newTypeId = ConsoleHelper.ReadInt("ID нового типа: ", int.MinValue, int.MaxValue);
+        var newTypeId = ConsoleDesign.PromptInt("ID нового типа", 1, int.MaxValue);
         var updated = await _placeService.ChangeTypeAsync(place.Id, newTypeId);
-        Console.WriteLine($"  ✓ Тип помещения «{updated.Name}» теперь «{updated.Type.Name}».");
+        ConsoleDesign.SuccessMsg($"Тип помещения «{updated.Name}» теперь «{updated.Type.Name}».");
     }
 
     private static async Task DeletePlaceAsync()
     {
-        ConsoleHelper.PrintHeader("Удаление помещения");
+        ConsoleDesign.InfoMsg("Удаление помещения");
         var place = await PickPlaceAsync();
         if (place is null) return;
 
-        Console.WriteLine($"  Будет удалено помещение: «{place.Name}» (Id={place.Id}).");
-        if (!ConsoleHelper.ReadConfirmation("Подтвердить?"))
+        ConsoleDesign.WarningMsg($"Будет удалено помещение: «{place.Name}» (Id={place.Id}).");
+        if (!ConsoleDesign.Confirm("Подтвердить?"))
         {
-            Console.WriteLine("  Отменено.");
+            ConsoleDesign.WarningMsg("Действие отменено.");
             return;
         }
 
         var result = await _placeService.DeleteAsync(place.Id);
         if (result == DeletePlaceResult.SoftDeactivated)
-            Console.WriteLine("  ! У помещения есть связанные бронирования — оно переведено в статус «неактивно» (мягкое удаление).");
+            ConsoleDesign.WarningMsg("У помещения есть брони — переведено в статус «неактивно».");
         else
-            Console.WriteLine("  ✓ Помещение удалено.");
+            ConsoleDesign.SuccessMsg("Помещение удалено.");
     }
 
-    // -------------------- Place types -------------------- (Epic 1)
+    // -------------------- Типы помещений --------------------
     private static async Task PlaceTypesMenuAsync()
     {
         while (true)
         {
-            ConsoleHelper.PrintHeader("Типы помещений");
-            Console.WriteLine("1. Показать все");
-            Console.WriteLine("2. Добавить");
-            Console.WriteLine("3. Удалить");
-            Console.WriteLine("0. Назад");
-            var choice = ConsoleHelper.ReadInt("Выбор: ", 0, 3);
+            try { Console.Clear(); } catch { }
+            ConsoleDesign.PrintLogo();
+            ConsoleDesign.PrintMenuItems(
+                ("1", "Показать все типы"),
+                ("2", "Добавить тип"),
+                ("3", "Удалить тип"),
+                ("0", "Назад")
+            );
+
+            var choice = ConsoleDesign.ReadMenuChoice();
             try
             {
                 switch (choice)
                 {
-                    case 1: await PrintTypesAsync(); break;
-                    case 2: await AddTypeAsync(); break;
-                    case 3: await DeleteTypeAsync(); break;
-                    case 0: return;
+                    case "1": await ShowTypesAsync(); ConsoleDesign.Pause(); break;
+                    case "2": await AddTypeAsync(); ConsoleDesign.Pause(); break;
+                    case "3": await DeleteTypeAsync(); ConsoleDesign.Pause(); break;
+                    case "0": return;
+                    default: ConsoleDesign.ErrorMsg("Нет такого пункта меню."); ConsoleDesign.Pause(); break;
                 }
             }
+            catch (CancelledException)
+            {
+                ConsoleDesign.WarningMsg("Действие отменено.");
+                ConsoleDesign.Pause();
+            }
+            catch (OperationCanceledException) { return; }
             catch (Exception ex)
             {
-                Console.WriteLine($"  ! {ex.Message}");
+                ConsoleDesign.ErrorMsg(ex.Message);
+                ConsoleDesign.Pause();
             }
         }
     }
 
-    private static async Task PrintTypesAsync()
+    private static void DrawTypesTable(IReadOnlyList<ModelsPlaceType> types)
+    {
+        var rows = types.Select(t => new[] { t.Id.ToString(), t.Name }).ToArray();
+        ConsoleDesign.PrintTable(
+            new[] { "ID", "Название" },
+            rows,
+            new[] { '^', '<' },
+            "Типы помещений"
+        );
+    }
+
+    private static async Task ShowTypesAsync()
     {
         var types = await _placeTypeService.GetAllAsync();
-        if (types.Count == 0)
-        {
-            Console.WriteLine("  Типов пока нет.");
-            return;
-        }
-        Console.WriteLine();
-        Console.WriteLine($"  {"ID",-4} {"Название",-30}");
-        Console.WriteLine("  " + new string('-', 40));
-        foreach (var t in types)
-            Console.WriteLine($"  {t.Id,-4} {t.Name,-30}");
-        Console.WriteLine();
+        DrawTypesTable(types);
     }
 
     private static async Task AddTypeAsync()
     {
-        var name = ConsoleHelper.ReadNonEmptyString("Название нового типа: ", 100);
+        var name = ConsoleDesign.Prompt("Название нового типа", null);
         var created = await _placeTypeService.AddAsync(name);
-        Console.WriteLine($"  ✓ Тип Id={created.Id} «{created.Name}» добавлен.");
+        ConsoleDesign.SuccessMsg($"Тип Id={created.Id} «{created.Name}» добавлен.");
     }
 
     private static async Task DeleteTypeAsync()
     {
-        await PrintTypesAsync();
-        var id = ConsoleHelper.ReadInt("ID типа для удаления (0 — отмена): ", 0, int.MaxValue);
-        if (id == 0) return;
-        if (!ConsoleHelper.ReadConfirmation("Подтвердить удаление?")) return;
+        var types = await _placeTypeService.GetAllAsync();
+        if (types.Count == 0)
+        {
+            ConsoleDesign.WarningMsg("Типов пока нет.");
+            return;
+        }
+        DrawTypesTable(types);
+        Console.WriteLine();
+
+        var id = ConsoleDesign.PromptInt("ID типа для удаления", 1, int.MaxValue);
+        if (!ConsoleDesign.Confirm("Подтвердить удаление?"))
+        {
+            ConsoleDesign.WarningMsg("Действие отменено.");
+            return;
+        }
 
         await _placeTypeService.DeleteAsync(id);
-        Console.WriteLine("  ✓ Тип удалён.");
+        ConsoleDesign.SuccessMsg("Тип удалён.");
     }
 }
