@@ -141,6 +141,25 @@ public static class ConsoleDesign
         }
     }
 
+    public static string? PromptOptional(string question, string? defaultValue = null)
+    {
+        while (true)
+        {
+            Console.Write($"  {Color(question, Info)}");
+            if (defaultValue is not null)
+                Console.Write($" {Muted}[{defaultValue}]{Reset}");
+            Console.Write($" {Muted}(0 - отмена){Reset}: ");
+
+            var input = Console.ReadLine();
+            if (input is null) throw new OperationCanceledException();
+
+            var t = input.Trim();
+            if (t == "0") throw new CancelledException();
+            if (string.IsNullOrEmpty(t)) return defaultValue;
+            return t;
+        }
+    }
+
     public static bool Confirm(string question = "Подтвердить?", bool defaultYes = true)
     {
         var def = defaultYes ? "д" : "н";

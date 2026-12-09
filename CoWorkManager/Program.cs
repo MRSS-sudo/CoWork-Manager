@@ -1,4 +1,5 @@
-﻿using CoWorkManager.Data;
+﻿using System.Globalization;
+using CoWorkManager.Data;
 using CoWorkManager.Design;
 using CoWorkManager.Models;
 using CoWorkManager.Services;
@@ -11,6 +12,9 @@ internal class Program
     private static PlaceService     _placeService = null!;
     private static PlaceTypeService _placeTypeService = null!;
     private static UserService      _userService = null!;
+    private static BookingService   _bookingService = null!;
+
+    private static bool _bookingFlowActive;
 
     static async Task Main()
     {
@@ -28,18 +32,39 @@ internal class Program
         _placeService     = new PlaceService(_db);
         _placeTypeService = new PlaceTypeService(_db);
         _userService      = new UserService(_db);
+        _bookingService   = new BookingService(_db);
 
         while (true)
         {
             DrawMain();
             var choice = ConsoleDesign.ReadMenuChoice();
+
+            if (choice == "3")
+            {
+                try
+                {
+                    await CreateBookingFlowAsync();
+                }
+                catch (CancelledException)
+                {
+                    ConsoleDesign.WarningMsg("Действие отменено.");
+                    ConsoleDesign.Pause();
+                }
+                catch (OperationCanceledException) { return; }
+                catch (Exception ex)
+                {
+                    ConsoleDesign.ErrorMsg(ex.Message);
+                    ConsoleDesign.Pause();
+                }
+                continue;
+            }
+
             try
             {
                 switch (choice)
                 {
                     case "1": await PlacesMenuAsync(); break;
                     case "2": await ShowStubAsync("Проверка доступности"); break;
-                    case "3": await ShowStubAsync("Новое бронирование"); break;
                     case "4": await ShowStubAsync("Список бронирований"); break;
                     case "5": await ShowStubAsync("Отмена бронирования"); break;
                     case "6": await ClientsMenuAsync(); break;
@@ -131,12 +156,9 @@ internal class Program
         }
     }
 
-    private static async Task<List<ModelsPlace>> FetchPlacesAsync()
-        => await _placeService.GetAllAsync();
-
     private static async Task ShowAllPlacesAsync()
     {
-        var places = await FetchPlacesAsync();
+        var places = await _placeService.GetAllAsync();
         DrawPlacesTable(places);
     }
 
@@ -157,13 +179,8 @@ internal class Program
 
     private static async Task<ModelsPlace?> PickPlaceAsync()
     {
-        var places = await FetchPlacesAsync();
-        if (places.Count == 0)
-        {
-            ConsoleDesign.WarningMsg("Помещений пока нет.");
-            return null;
-        }
-
+        var places = await _placeService.GetAllAsync();
+        if (places.Count == 0) { ConsoleDesign.WarningMsg("Помещений пока нет."); return null; }
         DrawPlacesTable(places);
         Console.WriteLine();
 
@@ -443,5 +460,178 @@ internal class Program
 
         await _userService.DeleteAsync(id);
         ConsoleDesign.SuccessMsg("Клиент удалён.");
+    }
+
+    // -------------------- Бронирования --------------------
+
+    private static async Task CreateBookingFlowAsync()
+    {
+        if (_bookingFlowActive)
+        {
+            ConsoleDesign.ErrorMsg("Форма бронирования уже открыта. Возврат в меню.");
+            return;
+        }
+
+        _bookingFlowActive = true;
+        try
+        {
+            try { Console.Clear(); } catch { }
+            ConsoleDesign.PrintLogo();
+            ConsoleDesign.InfoMsg("Новое бронирование");
+            Console.WriteLine();
+
+            // 1. Клиенты — сразу показываем список
+            var users = await _userService.GetAllAsync();
+            if (users.Count == 0)
+            {
+                ConsoleDesign.ErrorMsg("Нет зарегистрированных клиентов. Сначала добавьте клиента в разделе «Клиенты».");
+                ConsoleDesign.Pause();
+                return;
+            }
+            DrawClientsTable(users);
+            Console.WriteLine();
+
+            // 2. Дата
+            var date = PromptDate("Дата бронирования", DateTime.Today);
+
+            // 3. Время
+            var startHour = ConsoleDesign.PromptInt(
+                "Час начала", BookingService.OpenHour, BookingService.CloseHour - 1, 10);
+            var endHour = ConsoleDesign.PromptInt(
+                "Час окончания", startHour + 1, BookingService.CloseHour, startHour + 1);
+
+            var start = date.Date.AddHours(startHour);
+            var end = date.Date.AddHours(endHour);
+
+            // 4. Валидация времени
+            BookingService.ValidateTimeRange(start, end);
+
+            // 5. Фильтр по вместимости
+            Console.WriteLine();
+            int? minCapacity = null;
+            var capRaw = ConsoleDesign.PromptOptional("Мин. вместимость (Enter — без фильтра)");
+            if (!string.IsNullOrWhiteSpace(capRaw))
+            {
+                if (!int.TryParse(capRaw, out var cap) || cap < 1 || cap > 1000)
+                {
+                    ConsoleDesign.ErrorMsg("Вместимость должна быть числом от 1 до 1000.");
+                    ConsoleDesign.Pause();
+                    return;
+                }
+                minCapacity = cap;
+            }
+
+            // 6. Доступные места
+            var available = await _bookingService.GetAvailablePlacesAsync(start, end, minCapacity);
+            if (available.Count == 0)
+            {
+                ConsoleDesign.ErrorMsg("На это время нет свободных мест. Попробуйте другое время или дату.");
+                ConsoleDesign.Pause();
+                return;
+            }
+
+            DrawAvailablePlacesTable(available, start, end);
+            Console.WriteLine();
+
+            // 7. Выбор места и клиента
+            var placeId = ConsoleDesign.PromptInt("ID места", 1, int.MaxValue);
+            var place = available.FirstOrDefault(p => p.Id == placeId)
+                ?? throw new InvalidOperationException(
+                    $"ID={placeId} отсутствует в списке свободных мест. Выберите ID из таблицы выше.");
+
+            var userId = ConsoleDesign.PromptInt("ID клиента", 1, int.MaxValue);
+            var user = users.FirstOrDefault(u => u.Id == userId)
+                ?? throw new InvalidOperationException(
+                    $"Клиент с Id={userId} не найден. Выберите ID из таблицы клиентов.");
+
+            // 8. Сводка + подтверждение
+            Console.WriteLine();
+            Console.WriteLine("  " + ConsoleDesign.B("Сводка бронирования"));
+            Console.WriteLine("  " + new string('─', 48));
+            Console.WriteLine($"    {ConsoleDesign.B("Место:")}   {place.Name} ({place.Type.Name}, {place.Capacity} мест)");
+            Console.WriteLine($"    {ConsoleDesign.B("Дата:")}    {start:dd.MM.yyyy}");
+            Console.WriteLine($"    {ConsoleDesign.B("Время:")}   {startHour:00}:00–{endHour:00}:00");
+            Console.WriteLine($"    {ConsoleDesign.B("Клиент:")}  {user.FullName} ({user.Phone})");
+            Console.WriteLine();
+
+            if (!ConsoleDesign.Confirm("Создать бронирование?"))
+            {
+                ConsoleDesign.WarningMsg("Действие отменено.");
+                ConsoleDesign.Pause();
+                return;
+            }
+
+            // 9. Повторная проверка + запись
+            var booking = await _bookingService.CreateAsync(userId, placeId, start, end);
+            ConsoleDesign.SuccessMsg($"Бронирование №{booking.Id} создано!");
+            ConsoleDesign.Pause();
+        }
+        finally
+        {
+            _bookingFlowActive = false;
+        }
+    }
+
+    private static void DrawAvailablePlacesTable(
+        IReadOnlyList<ModelsPlace> places, DateTime start, DateTime end)
+    {
+        var headers = new[] { "ID", "Название", "Тип", "Мест", "Доступность" };
+        var aligns = new[] { '^', '<', '<', '^', '<' };
+        var rows = places.Select(p => new[]
+        {
+            p.Id.ToString(),
+            p.Name,
+            p.Type.Name,
+            p.Capacity.ToString(),
+            ConsoleDesign.Color("Свободно", ConsoleDesign.Success)
+        }).ToArray();
+
+        var title = $"Свободные места на {start:dd.MM.yyyy} {start:HH:mm}–{end:HH:mm}";
+        ConsoleDesign.PrintTable(headers, rows, aligns, title);
+    }
+
+    // ---- Утилиты ввода даты ----
+
+    private static DateTime PromptDate(string question, DateTime? def = null)
+    {
+        var defStr = def?.ToString("dd.MM.yyyy") ?? "сегодня";
+        while (true)
+        {
+            var raw = ConsoleDesign.Prompt(question, defStr);
+            if (TryParseDate(raw, out var d)) return d;
+            ConsoleDesign.ErrorMsg("Не понимаю дату. Пример: 25.12.2026");
+        }
+    }
+
+    private static bool TryParseDate(string input, out DateTime result)
+    {
+        result = default;
+        var t = input.Trim().ToLowerInvariant();
+        if (t is "сегодня" or "today") { result = DateTime.Today; return true; }
+        if (t is "завтра" or "tomorrow") { result = DateTime.Today.AddDays(1); return true; }
+
+        // dd.MM и d.M — без года, подставляем текущий
+        var shortFormats = new[] { "dd.MM", "d.M" };
+        foreach (var f in shortFormats)
+        {
+            if (DateTime.TryParseExact(t, f, CultureInfo.InvariantCulture,
+                    DateTimeStyles.None, out var p))
+            {
+                result = new DateTime(DateTime.Today.Year, p.Month, p.Day);
+                return true;
+            }
+        }
+
+        var fullFormats = new[] { "dd.MM.yyyy", "dd.MM.yy", "yyyy-MM-dd", "d.M.yyyy", "d.M.yy" };
+        foreach (var f in fullFormats)
+        {
+            if (DateTime.TryParseExact(t, f, CultureInfo.InvariantCulture,
+                    DateTimeStyles.None, out var p))
+            {
+                result = p.Date;
+                return true;
+            }
+        }
+        return false;
     }
 }
