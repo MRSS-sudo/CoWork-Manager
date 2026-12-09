@@ -17,6 +17,7 @@ internal class Program
     private static bool _bookingFlowActive;
     private static bool _cancelFlowActive;
     private static bool _availabilityFlowActive;
+    private static bool _bookingListFlowActive;
 
     static async Task Main()
     {
@@ -81,7 +82,24 @@ internal class Program
                             ConsoleDesign.Pause();
                         }
                         continue;
-                    case "4": await ShowStubAsync("Список бронирований"); break;
+                    case "4":
+                        try
+                        {
+                            await BookingListFlowAsync();
+                        }
+                        catch (CancelledException)
+                        {
+                            ConsoleDesign.WarningMsg("Действие отменено.");
+                            ConsoleDesign.Pause();
+                        }
+                        catch (OperationCanceledException) { return; }
+                        catch (Exception ex)
+                        {
+                            _db.ChangeTracker.Clear();
+                            ConsoleDesign.ErrorMsg(ex.Message);
+                            ConsoleDesign.Pause();
+                        }
+                        break;
                     case "5":
                         try
                         {
@@ -900,5 +918,184 @@ internal class Program
                 $"На {start:dd.MM.yyyy} {start:HH:mm}–{end:HH:mm} нет свободных мест.");
             ConsoleDesign.InfoMsg("Попробуйте другое время или другую дату.");
         }
+    }
+
+    // ================= Список бронирования =================
+
+    private static async Task BookingListFlowAsync()
+    {
+        if (_bookingListFlowActive)
+        {
+            ConsoleDesign.ErrorMsg("Форма уже открыта. Возврат в меню.");
+            return;
+        }
+        _bookingListFlowActive = true;
+        try
+        {
+            while (true)
+            {
+                try { Console.Clear(); } catch { }
+                ConsoleDesign.PrintLogo();
+                ConsoleDesign.InfoMsg("Список бронирований");
+                ConsoleDesign.PrintMenuItems(
+                    ("1", "Все бронирования"),
+                    ("2", "Брони конкретного клиента"),
+                    ("0", "Назад")
+                );
+
+                var choice = ConsoleDesign.ReadMenuChoice();
+                try
+                {
+                    switch (choice)
+                    {
+                        case "1": await ShowAllBookingsAsync(); break;
+                        case "2": await ShowUserBookingsAsync(); break;
+                        case "0": return;
+                        default: ConsoleDesign.ErrorMsg("Нет такого пункта меню."); ConsoleDesign.Pause(); break;
+                    }
+                }
+                catch (CancelledException)
+                {
+                    ConsoleDesign.WarningMsg("Действие отменено.");
+                    ConsoleDesign.Pause();
+                }
+                catch (OperationCanceledException) { throw; }
+                catch (Exception ex)
+                {
+                    _db.ChangeTracker.Clear();
+                    ConsoleDesign.ErrorMsg(ex.Message);
+                    ConsoleDesign.Pause();
+                }
+            }
+        }
+        finally
+        {
+            _bookingListFlowActive = false;
+        }
+    }
+
+    private static async Task ShowAllBookingsAsync()
+    {
+        var bookings = await _bookingService.GetAllAsync();
+
+        try { Console.Clear(); } catch { }
+        ConsoleDesign.PrintLogo();
+        DrawBookingsTable(bookings, showClient: true, title: "Все бронирования");
+        ConsoleDesign.Pause();
+    }
+
+    private static async Task ShowUserBookingsAsync()
+    {
+        try { Console.Clear(); } catch { }
+        ConsoleDesign.PrintLogo();
+        ConsoleDesign.InfoMsg("Брони конкретного клиента");
+        Console.WriteLine();
+
+        var users = await _userService.GetAllAsync();
+        if (users.Count == 0)
+        {
+            ConsoleDesign.ErrorMsg("Нет зарегистрированных клиентов.");
+            ConsoleDesign.Pause();
+            return;
+        }
+        DrawClientsTable(users);
+        Console.WriteLine();
+
+        var userId = ConsoleDesign.PromptInt("ID клиента", 1, int.MaxValue);
+        var user = users.FirstOrDefault(u => u.Id == userId)
+            ?? throw new InvalidOperationException($"Клиент с Id={userId} не найден.");
+
+        var all = await _bookingService.GetByUserAsync(userId);
+        if (all.Count == 0)
+        {
+            ConsoleDesign.WarningMsg($"У клиента «{user.FullName}» пока нет бронирований.");
+            ConsoleDesign.Pause();
+            return;
+        }
+
+        var now = DateTime.Now;
+        var upcoming = all
+            .Where(b => b.Status == BookingService.StatusActive && b.EndAt > now)
+            .OrderBy(b => b.StartAt)
+            .ToList();
+        var history = all
+            .Where(b => !(b.Status == BookingService.StatusActive && b.EndAt > now))
+            .OrderByDescending(b => b.StartAt)
+            .ToList();
+
+        try { Console.Clear(); } catch { }
+        ConsoleDesign.PrintLogo();
+
+        // --- Предстоящие ---
+        if (upcoming.Count > 0)
+        {
+            DrawBookingsTable(upcoming, showClient: false,
+                title: $"Предстоящие брони клиента «{user.FullName}»");
+        }
+        else
+        {
+            Console.WriteLine();
+            Console.WriteLine("  " + ConsoleDesign.B($"Предстоящие брони клиента «{user.FullName}»"));
+            ConsoleDesign.WarningMsg("Нет предстоящих броней.");
+        }
+
+        Console.WriteLine();
+
+        // --- История ---
+        if (history.Count > 0)
+        {
+            DrawBookingsTable(history, showClient: false,
+                title: $"История броней клиента «{user.FullName}»");
+        }
+        else
+        {
+            Console.WriteLine();
+            Console.WriteLine("  " + ConsoleDesign.B($"История броней клиента «{user.FullName}»"));
+            ConsoleDesign.WarningMsg("История пуста.");
+        }
+
+        ConsoleDesign.Pause();
+    }
+
+    private static void DrawBookingsTable(
+        IReadOnlyList<ModelsBooking> bookings, bool showClient, string title)
+    {
+        var now = DateTime.Now;
+
+        string[] headers = showClient
+            ? new[] { "№", "Дата", "Время", "Место", "Клиент", "Статус" }
+            : new[] { "№", "Дата", "Время", "Место", "Статус" };
+        char[] aligns = showClient
+            ? new[] { '^', '^', '^', '<', '<', '<' }
+            : new[] { '^', '^', '^', '<', '<' };
+
+        var rows = bookings.Select(b =>
+        {
+            var (statusText, role) = GetBookingStatus(b, now);
+            var statusColored = ConsoleDesign.Color(statusText, role);
+
+            var baseRow = new List<string>
+        {
+            b.Id.ToString(),
+            b.StartAt.ToString("dd.MM.yyyy"),
+            $"{b.StartAt:HH:mm}–{b.EndAt:HH:mm}",
+            b.Place.Name,
+        };
+            if (showClient) baseRow.Add(b.User.FullName);
+            baseRow.Add(statusColored);
+            return baseRow.ToArray();
+        }).ToArray();
+
+        ConsoleDesign.PrintTable(headers, rows, aligns, title);
+    }
+
+    private static (string text, string colorRole) GetBookingStatus(
+        ModelsBooking b, DateTime now)
+    {
+        if (b.Status == BookingService.StatusCancelled)
+            return ("Отменена", ConsoleDesign.Danger);
+        if (b.EndAt <= now)
+            return ("Завершена", ConsoleDesign.Muted);
+        return ("Активна", ConsoleDesign.Success);
     }
 }

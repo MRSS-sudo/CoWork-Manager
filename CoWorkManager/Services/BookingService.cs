@@ -163,4 +163,23 @@ public class BookingService
         }
         return booking;
     }
+
+    public async Task<List<ModelsBooking>> GetAllAsync()
+    {
+        return await _db.Bookings.AsNoTracking()
+            .Include(b => b.Place).ThenInclude(p => p.Type)
+            .Include(b => b.User)
+            .OrderByDescending(b => b.StartAt)
+            .ToListAsync();
+    }
+
+    public async Task<List<ModelsBooking>> GetByUserAsync(int userId)
+    {
+        return await _db.Bookings.AsNoTracking()
+            .Include(b => b.Place).ThenInclude(p => p.Type)
+            .Include(b => b.User)
+            .Where(b => b.UserId == userId)
+            .OrderByDescending(b => b.StartAt)
+            .ToListAsync();
+    }
 }
