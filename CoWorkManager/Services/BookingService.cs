@@ -62,7 +62,7 @@ public class BookingService
 
     /// Создание брони с повторной проверкой пересечений (защита от гонок).
     public async Task<ModelsBooking> CreateAsync(
-        int userId, int placeId, DateTime start, DateTime end)
+    int userId, int placeId, DateTime start, DateTime end)
     {
         ValidateTimeRange(start, end);
 
@@ -92,8 +92,17 @@ public class BookingService
             Status = StatusActive,
             CreatedAt = DateTime.UtcNow
         };
+
         _db.Bookings.Add(booking);
-        await _db.SaveChangesAsync();
+        try
+        {
+            await _db.SaveChangesAsync();
+        }
+        catch
+        {
+            _db.Entry(booking).State = EntityState.Detached;
+            throw;
+        }
         return booking;
     }
 
@@ -142,7 +151,16 @@ public class BookingService
 
         booking.Status = StatusCancelled;
         booking.CancelledAt = DateTime.UtcNow;
-        await _db.SaveChangesAsync();
+        try
+        {
+            await _db.SaveChangesAsync();
+        }
+        catch
+        {
+            // Возвращаем исходное состояние в трекере.
+            _db.Entry(booking).State = EntityState.Unchanged;
+            throw;
+        }
         return booking;
     }
 }

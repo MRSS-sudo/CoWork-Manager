@@ -16,6 +16,7 @@ internal class Program
 
     private static bool _bookingFlowActive;
     private static bool _cancelFlowActive;
+    private static bool _availabilityFlowActive;
 
     static async Task Main()
     {
@@ -45,7 +46,24 @@ internal class Program
                 switch (choice)
                 {
                     case "1": await PlacesMenuAsync(); break;
-                    case "2": await ShowStubAsync("Проверка доступности"); break;
+                    case "2":
+                        try
+                        {
+                            await AvailabilityFlowAsync();
+                        }
+                        catch (CancelledException)
+                        {
+                            ConsoleDesign.WarningMsg("Действие отменено.");
+                            ConsoleDesign.Pause();
+                        }
+                        catch (OperationCanceledException) { return; }
+                        catch (Exception ex)
+                        {
+                            _db.ChangeTracker.Clear();
+                            ConsoleDesign.ErrorMsg(ex.Message);
+                            ConsoleDesign.Pause();
+                        }
+                        break;
                     case "3":
                         try
                         {
@@ -587,20 +605,22 @@ internal class Program
     }
 
     private static void DrawAvailablePlacesTable(
-        IReadOnlyList<ModelsPlace> places, DateTime start, DateTime end)
+    IReadOnlyList<ModelsPlace> places, DateTime start, DateTime end,
+    string? customTitle = null)
     {
         var headers = new[] { "ID", "Название", "Тип", "Мест", "Доступность" };
         var aligns = new[] { '^', '<', '<', '^', '<' };
         var rows = places.Select(p => new[]
         {
-            p.Id.ToString(),
-            p.Name,
-            p.Type.Name,
-            p.Capacity.ToString(),
-            ConsoleDesign.Color("Свободно", ConsoleDesign.Success)
-        }).ToArray();
+        p.Id.ToString(),
+        p.Name,
+        p.Type.Name,
+        p.Capacity.ToString(),
+        ConsoleDesign.Color("Свободно", ConsoleDesign.Success)
+    }).ToArray();
 
-        var title = $"Свободные места на {start:dd.MM.yyyy} {start:HH:mm}–{end:HH:mm}";
+        var title = customTitle
+            ?? $"Свободные места на {start:dd.MM.yyyy} {start:HH:mm}–{end:HH:mm}";
         ConsoleDesign.PrintTable(headers, rows, aligns, title);
     }
 
@@ -775,5 +795,110 @@ internal class Program
 
         ConsoleDesign.PrintTable(headers, rows, aligns,
             $"Предстоящие брони клиента «{userName}»");
+    }
+
+    // ================= Свободные места =================
+
+    private static async Task AvailabilityFlowAsync()
+    {
+        if (_availabilityFlowActive)
+        {
+            ConsoleDesign.ErrorMsg("Форма проверки уже открыта. Возврат в меню.");
+            return;
+        }
+        _availabilityFlowActive = true;
+        try
+        {
+            try { Console.Clear(); } catch { }
+            ConsoleDesign.PrintLogo();
+            ConsoleDesign.InfoMsg("Проверка доступности");
+            Console.WriteLine();
+
+            var date = PromptDate("Дата", DateTime.Today);
+
+            var startHour = ConsoleDesign.PromptInt(
+                "Час начала", BookingService.OpenHour, BookingService.CloseHour - 1, 10);
+            var endHour = ConsoleDesign.PromptInt(
+                "Час окончания", startHour + 1, BookingService.CloseHour, startHour + 1);
+
+            var start = date.Date.AddHours(startHour);
+            var end = date.Date.AddHours(endHour);
+
+            BookingService.ValidateTimeRange(start, end);
+
+            Console.WriteLine();
+            int? minCapacity = null;
+            var capRaw = ConsoleDesign.PromptOptional("Мин. вместимость (Enter — без фильтра)");
+            if (!string.IsNullOrWhiteSpace(capRaw))
+            {
+                if (!int.TryParse(capRaw, out var cap) || cap < 1 || cap > 1000)
+                {
+                    ConsoleDesign.ErrorMsg("Вместимость должна быть числом от 1 до 1000.");
+                    ConsoleDesign.Pause();
+                    return;
+                }
+                minCapacity = cap;
+            }
+
+            var available = await _bookingService.GetAvailablePlacesAsync(start, end, minCapacity);
+
+            if (available.Count == 0)
+            {
+                await PrintNoAvailabilityAsync(start, end, minCapacity);
+                ConsoleDesign.Pause();
+                return;
+            }
+
+            var title = minCapacity is int c
+                ? $"Свободные места на {start:dd.MM.yyyy} {startHour:00}:00–{endHour:00}:00 (вместимость ≥ {c})"
+                : $"Свободные места на {start:dd.MM.yyyy} {startHour:00}:00–{endHour:00}:00";
+
+            DrawAvailablePlacesTable(available, start, end, title);
+
+            Console.WriteLine();
+            ConsoleDesign.SuccessMsg($"Найдено свободных мест: {available.Count}.");
+            if (minCapacity is int cap2)
+            {
+                var fitting = available.Count(p => p.Capacity >= cap2);
+                ConsoleDesign.InfoMsg($"Из них подходят под требование ≥ {cap2} чел.: {fitting}.");
+            }
+
+            ConsoleDesign.Pause();
+        }
+        finally
+        {
+            _availabilityFlowActive = false;
+        }
+    }
+
+    private static async Task PrintNoAvailabilityAsync(
+        DateTime start, DateTime end, int? minCapacity)
+    {
+        if (minCapacity is int mc)
+        {
+            var all = await _bookingService.GetAvailablePlacesAsync(start, end, null);
+
+            if (all.Count == 0)
+            {
+                ConsoleDesign.WarningMsg(
+                    $"На {start:dd.MM.yyyy} {start:HH:mm}–{end:HH:mm} нет свободных мест.");
+                ConsoleDesign.InfoMsg("Попробуйте другое время или другую дату.");
+                return;
+            }
+
+            var maxCap = all.Max(p => p.Capacity);
+            ConsoleDesign.WarningMsg(
+                $"Нет свободных мест с вместимостью от {mc} чел. " +
+                $"на {start:dd.MM.yyyy} {start:HH:mm}–{end:HH:mm}.");
+            ConsoleDesign.InfoMsg(
+                $"Максимальная вместимость среди свободных — {maxCap} чел. " +
+                $"Снизьте требование или разделите группу между несколькими местами.");
+        }
+        else
+        {
+            ConsoleDesign.WarningMsg(
+                $"На {start:dd.MM.yyyy} {start:HH:mm}–{end:HH:mm} нет свободных мест.");
+            ConsoleDesign.InfoMsg("Попробуйте другое время или другую дату.");
+        }
     }
 }
